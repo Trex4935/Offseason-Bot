@@ -17,6 +17,8 @@ import com.pathplanner.lib.commands.FollowPathCommand;
 
 
 
+import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.math.filter.SlewRateLimiter;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
@@ -36,9 +38,18 @@ public class RobotContainer {
     private double MaxSpeed = 1.0 * TunerConstants.kSpeedAt12Volts.in(MetersPerSecond); // kSpeedAt12Volts desired top speed
     private double MaxAngularRate = RotationsPerSecond.of(0.75).in(RadiansPerSecond); // 3/4 of a rotation per second max angular velocity
 
+    /* Driver feel tuning */
+    private static final double kStickDeadband = 0.1;  // ignore stick noise/drift below 10%
+    private static final double kDriveScale = 0.3;     // fraction of MaxSpeed at full stick
+    private static final double kTurnScale = 0.4;      // fraction of MaxAngularRate at full stick
+    // Max change in stick output per second (1.0 = full). 2.0 means 0 -> full takes 0.5 s, so the robot can't jerk and tip.
+    private final SlewRateLimiter xLimiter = new SlewRateLimiter(2.0);
+    private final SlewRateLimiter yLimiter = new SlewRateLimiter(2.0);
+    private final SlewRateLimiter rotLimiter = new SlewRateLimiter(3.0);
+
     /* Setting up bindings for necessary control of the swerve drive platform */
     private final SwerveRequest.FieldCentric drive = new SwerveRequest.FieldCentric()
-            .withDeadband(MaxSpeed * 0.1).withRotationalDeadband(MaxAngularRate * 0.1) // Add a 10% deadband
+            .withDeadband(0).withRotationalDeadband(0) // Deadband is applied to the raw sticks in shapeStick()
             .withDriveRequestType(DriveRequestType.OpenLoopVoltage); // Use open-loop control for drive motors
     private final SwerveRequest.SwerveDriveBrake brake = new SwerveRequest.SwerveDriveBrake();
     private final SwerveRequest.PointWheelsAt point = new SwerveRequest.PointWheelsAt();
@@ -63,15 +74,21 @@ public class RobotContainer {
         // Warmup PathPlanner to avoid Java pauses
         CommandScheduler.getInstance().schedule(FollowPathCommand.warmupCommand());    }
 
+    /** Deadband the raw stick, then square it (keeping sign) for finer control near center. */
+    private static double shapeStick(double value) {
+        value = MathUtil.applyDeadband(value, kStickDeadband);
+        return Math.copySign(value * value, value);
+    }
+
     private void configureBindings() {
         // Note that X is defined as forward according to WPILib convention,
         // and Y is defined as to the left according to WPILib convention.
         drivetrain.setDefaultCommand(
             // Drivetrain will execute this command periodically
             drivetrain.applyRequest(() ->
-                drive.withVelocityX(-joystick.getLeftY() * MaxSpeed * .5 ) // Drive forward with negative Y (forward)
-                    .withVelocityY(-joystick.getLeftX() * MaxSpeed * .5) // Drive left with negative X (left)
-                    .withRotationalRate(-joystick.getRightX() * MaxAngularRate * .5) // Drive counterclockwise with negative X (left)
+                drive.withVelocityX(xLimiter.calculate(shapeStick(-joystick.getLeftY())) * MaxSpeed * kDriveScale) // Drive forward with negative Y (forward)
+                    .withVelocityY(yLimiter.calculate(shapeStick(-joystick.getLeftX())) * MaxSpeed * kDriveScale) // Drive left with negative X (left)
+                    .withRotationalRate(rotLimiter.calculate(shapeStick(-joystick.getRightX())) * MaxAngularRate * kTurnScale) // Drive counterclockwise with negative X (left)
             )
         );
 
